@@ -7,7 +7,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import sharp from 'sharp'
-import { createBackup, restoreBackup, verifyBackup } from '../src/server/backup.ts'
+import { createBackup, listBackups, restoreBackup, verifyBackup } from '../src/server/backup.ts'
 import { db } from '../src/server/db/index.ts'
 import { addMedia, listMedia, mediaResponse, originalPath, parseRange, removeMedia } from '../src/server/media.ts'
 import { deepLink, isPushService, listDevices, notify, pushPublicKey, saveDevice } from '../src/server/push.ts'
@@ -79,6 +79,19 @@ test('a backup comes back whole, and restoring can be undone', async () => {
 
   await restoreBackup(replaced)
   assert.deepEqual(listMedia().map((m) => m.id), [later.id])
+  const listed = await listBackups()
+  assert.ok(listed.some((b) => b.file === file && b.bytes > 0 && b.at.startsWith('20')))
+})
+
+test('data from a newer version is refused, unless this version is already running on it', async () => {
+  const newer = path.join(home, 'newer.tar')
+  const { file: older } = await createBackup(path.join(home, 'older.tar'))
+  const mark = () => db().run("insert into __drizzle_migrations (hash, created_at) values ('later', 9999999999999)")
+  mark()
+  await createBackup(newer)
+  await restoreBackup(newer)
+  await restoreBackup(older)
+  await assert.rejects(restoreBackup(newer), /newer version/)
 })
 
 test('a damaged backup is refused and changes nothing', async () => {

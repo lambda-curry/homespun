@@ -2,6 +2,9 @@ import { createCsrfMiddleware, createMiddleware, createStart } from '@tanstack/r
 import { classifyHost } from './lib/hosts.ts'
 import { config } from './server/env.ts'
 
+/** By name, not whole origin: Caddy speaks HTTPS to the browser and plain HTTP to this server. */
+const sameHost = (address: string, request: Request): boolean => URL.canParse(address) && new URL(address).host === new URL(request.url).host
+
 const refuse = (status: number, message: string) => new Response(message, { status, headers: { 'Cache-Control': 'no-store' } })
 
 /**
@@ -16,7 +19,7 @@ const guard = createMiddleware().server(async ({ next, request }) => {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     const from = request.headers.get('origin')
     const site = request.headers.get('sec-fetch-site')
-    const ours = from === null || (URL.canParse(from) && new URL(from).host === url.host)
+    const ours = from === null || sameHost(from, request)
     if (!ours || (site !== null && site !== 'same-origin' && site !== 'none')) return refuse(403, 'Changes can only be made from the app itself.')
   }
 
@@ -30,6 +33,10 @@ const guard = createMiddleware().server(async ({ next, request }) => {
 })
 
 // Naming our own middleware turns off Start's built-in check on server functions, so it is named too.
-const csrf = createCsrfMiddleware({ filter: (context) => context.handlerType === 'serverFn' })
+const csrf = createCsrfMiddleware({
+  filter: ({ handlerType }) => handlerType === 'serverFn',
+  origin: (value, { request }) => sameHost(value, request),
+  referer: (value, { request }) => sameHost(value, request),
+})
 
 export const startInstance = createStart(() => ({ requestMiddleware: [guard, csrf] }))

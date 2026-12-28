@@ -103,7 +103,8 @@ export async function verifyBackup(file: string): Promise<BackupInfo> {
  */
 export async function restoreBackup(file: string): Promise<{ info: BackupInfo; replaced: string }> {
   const info = await verifyBackup(file)
-  if (info.migrations > knownMigrations()) throw new Error('This backup was made by a newer version of the app. Deploy that version first, then restore.')
+  // Older code may already be running on newer data, after a rollback that kept it. Then such a backup is fine too.
+  if (info.migrations > Math.max(knownMigrations(), migrationCount(PATHS.db))) throw new Error('This backup was made by a newer version of the app. Deploy that version first, then restore.')
   const replaced = path.join(PATHS.backups, `before-restore-${stamp()}`)
   const last = { format: 1, createdAt: new Date().toISOString(), app: config().name, migrations: migrationCount(PATHS.db), media: inspectOrZero(PATHS.db) }
   // Leaving WAL mode needs the file to itself: it folds everything into one file, and fails if the app still has it open.
@@ -158,8 +159,14 @@ const inspectOrZero = (file: string): number => {
 
 export async function listBackups(): Promise<{ file: string; bytes: number; at: string }[]> {
   if (!existsSync(PATHS.backups)) return []
-  const names = (await readdir(PATHS.backups)).filter((n) => n.endsWith('.tar') || n.startsWith('before-'))
-  const all = await Promise.all(names.map(async (n) => ({ file: path.join(PATHS.backups, n), ...(await stat(path.join(PATHS.backups, n))) })))
-  return all.sort((a, b) => b.mtimeMs - a.mtimeMs).map(({ file, size, mtime }) => ({ file, bytes: size, at: mtime.toISOString() }))
+  const names = (await readdir(PATHS.backups)).filter((n) => n.endsWith('.tar') || /^before-.*(?<!-wal|-shm)$/.test(n))
+  const all = await Promise.all(
+    names.map(async (name) => {
+      const file = path.join(PATHS.backups, name)
+      const info = await stat(file)
+      return { file, bytes: info.size, at: info.mtime.toISOString() }
+    }),
+  )
+  return all.sort((a, b) => b.at.localeCompare(a.at))
 }
 

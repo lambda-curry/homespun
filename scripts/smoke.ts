@@ -72,6 +72,8 @@ const checks: [string, () => Promise<unknown>][] = [
       assert.equal((await upload(png, 'a.png', { origin: 'https://evil.example.org' })).status, 403)
       assert.equal((await upload(png, 'a.png', { 'sec-fetch-site': 'cross-site' })).status, 403)
       assert.equal((await upload(png, 'a.png', { 'sec-fetch-site': 'same-site' })).status, 403)
+      // The app's own page, as it arrives through Caddy: HTTPS outside, HTTP here. Refused as a bad file, not as a stranger.
+      assert.equal((await upload(png, 'a.png', { origin: `https://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' })).status, 415)
     },
   ],
   [

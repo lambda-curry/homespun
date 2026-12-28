@@ -143,6 +143,10 @@ async function copyDb(to: string): Promise<void> {
   } finally {
     client.close()
   }
+  // One plain file, which can be read later without leaving others beside it.
+  const copy = new Database(to)
+  copy.pragma('journal_mode = DELETE')
+  copy.close()
 }
 
 /** Starts the new version beside the live one, on a copy of the data, so migrations are tried before they count. */
