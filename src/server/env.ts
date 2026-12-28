@@ -36,7 +36,8 @@ export const validTimezone = (zone: string): boolean => {
   }
 }
 
-export const Config = z.strictObject({
+/** Settings this version doesn't know are passed over, so going back to an older one still starts. */
+export const Config = z.object({
   /** Shown in the app, on the home screen and in notifications. */
   name: z.string().trim().min(1).max(40).default('Homespun'),
   /** The app's own domain; previews are its subdomains. Null until networking is set up. */
@@ -47,6 +48,13 @@ export const Config = z.strictObject({
     .nullable()
     .default(null),
   port: z.number().int().min(1024).max(65_535).default(4170),
+  /** The port in the app's address. Another than 443 when this computer already uses that for something else. */
+  httpsPort: z
+    .number()
+    .int()
+    .max(65_535)
+    .refine((n) => n === 443 || (n >= 1024 && n !== 8443 && n !== 10_000), '443, or one from 1024 up; not 8443 or 10000, which Tailscale Funnel can make public')
+    .default(443),
   /** Schedules without a timezone of their own use this one. */
   timezone: z
     .string()
@@ -81,7 +89,9 @@ export function writeConfig(next: Config): void {
 let cached: Config | undefined
 export const config = (): Config => (cached ??= readConfig())
 
-export const origin = (): string => {
-  const { domain, port } = config()
-  return domain === null ? `http://localhost:${port}` : `https://${domain}`
+/** Where the app is, or one of its previews. */
+export const origin = (preview?: string): string => {
+  const { domain, port, httpsPort } = config()
+  const at = preview === undefined ? '' : `${preview}.`
+  return domain === null ? `http://${at}localhost:${port}` : `https://${at}${domain}${httpsPort === 443 ? '' : `:${httpsPort}`}`
 }

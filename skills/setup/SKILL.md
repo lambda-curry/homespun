@@ -47,19 +47,31 @@ Check by restarting the computer, with the owner's go-ahead, and running `status
 How it fits: public DNS gives the name a Tailscale address that only the owner's devices can reach. Tailscale passes the connection to Caddy on this computer, Caddy holds the certificate, and the app listens on this computer alone.
 
 1. **Tailscale** on this computer and on each of the owner's devices, same tailnet. `tailscale ip -4` is this computer's address.
-2. **DNS:** two A records with that address, `home.example.com` and `*.home.example.com`. On Cloudflare set them to "DNS only". Previews need the wildcard.
-3. **A DNS token** that can edit that one zone (Cloudflare: Zone › DNS › Edit). The certificate is proved through DNS, because nothing here is reachable from the internet. The owner makes it; put it in `~/.homespun/<instance>/dns-token` with mode 600, never in Git or chat.
+2. **DNS:** first `dig +short NS example.com`, on the domain itself: it names the provider to use, and no answer means a typo or a domain nobody has registered. Then two A records with that address, `home.example.com` and `*.home.example.com`, both needed: a wildcard for `*.example.com` stops covering previews once `home` exists. On Cloudflare set them to "DNS only". **The domain may already run a website or email. Add these two and touch nothing else.**
+3. **A DNS token** that can edit that one zone (Cloudflare: Zone › Zone › Read and Zone › DNS › Edit, that zone only). The certificate is proved through DNS, because nothing here is reachable from the internet. It can change every record in the zone, so if a shop or email depends on the domain, tell the owner, or use another domain. The owner makes it; put it in `~/.homespun/<instance>/dns-token` with mode 600, never in Git or chat.
 4. **Caddy with your DNS provider built in.** The usual package lacks it. Download from `caddyserver.com/download` with `caddy-dns/<provider>` ticked, or build with `xcaddy`. Keep it at a steady path such as `/usr/local/bin/caddy`.
+
+**Does this computer already serve something?** See `tailscale serve status`. If port 443 is taken, above all by a public Funnel, leave it and give the app a port of its own:
+
+```sh
+bin/homespun config httpsPort 9443         # the address is https://home.example.com:9443
+```
+
+Ports 8443 and 10000 are refused, because Funnel could make them public; any other never can be. Decide this before the app goes on a phone: a new port is a new address, to be added and allowed notifications again. If it is this computer's own private Caddy that has 443, add the site block from `homespun network` to it instead.
+
+Never run `tailscale serve` on a port that is in use, which replaces what is there, or `tailscale serve reset`, which ends everything. To undo only this app: `bin/homespun network stop`, then `tailscale serve --tcp=9443 off`.
+
+Then:
 
 ```sh
 bin/homespun config domain home.example.com && bin/homespun service restart
 bin/homespun network                       # everything below, filled in, to read first
 bin/homespun network start --caddy /usr/local/bin/caddy
-tailscale serve --bg --tcp=443 tcp://127.0.0.1:8443
+# now the `tailscale serve` line it printed
 bin/homespun network check                 # every line ok
 ```
 
-Other DNS providers: `--dns <provider>`; some want more than a token, so compare with the provider's page at github.com/caddy-dns. **Does this computer already run Caddy, or use port 443 in Tailscale?** Don't replace either. Add the site block that `homespun network` prints to the Caddy that is there.
+Other DNS providers: `--dns <provider>`; some want more than a token, so compare with the provider's page at github.com/caddy-dns.
 
 **Never use `tailscale funnel`.** It would put an app with no login on the internet.
 
@@ -71,12 +83,14 @@ There is no login: anyone Tailscale lets through can use the whole app. By defau
 
 ```json
 {
-  "tagOwners": { "tag:homespun": ["autogroup:admin"] },
-  "grants": [{ "src": ["owner@example.com"], "dst": ["tag:homespun"], "ip": ["tcp:443"] }]
+  "hosts": { "homespun": "100.x.y.z" },
+  "grants": [{ "src": ["owner@example.com"], "dst": ["homespun"], "ip": ["tcp:443"] }]
 }
 ```
 
-Rules only add access, so this does nothing until the default "allow everything" rule is narrowed. **That can cut off things that have nothing to do with this app**, and tagging a computer takes it out of its user's own rules (keep SSH working). Read the whole policy, use the preview in the admin console, and show the owner before saving. For one more person, share the machine or invite them, and add them to `src`.
+`bin/homespun network` prints it with the right port.
+
+Rules only add access, so this does nothing until the default "allow everything" rule is narrowed. **That can cut off things that have nothing to do with this app.** Don't tag a computer that does other work: a tag takes it out of its user's own rules, SSH among them. Read the whole policy, use the preview in the admin console, and show the owner before saving. For one more person, share the machine or invite them, and add them to `src`.
 
 ## 4. On the phone
 

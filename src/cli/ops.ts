@@ -5,11 +5,11 @@ import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { createBackup, listBackups, restoreBackup, verifyBackup } from '#/server/backup.ts'
-import { Config, config, HOME, PATHS, readConfig, ROOT, writeConfig } from '#/server/env.ts'
+import { Config, config, HOME, origin, PATHS, readConfig, ROOT, writeConfig } from '#/server/env.ts'
 import { release } from '#/server/status.ts'
 import { CliError, command, size, table } from './command.ts'
 import { askHealth, deploy, deployHistory, rollback, withLock } from './deploy.ts'
-import { CADDY_PORT, caddyfile, checkNetwork, GRANTS, SERVE } from './network.ts'
+import { caddyfile, caddyPort, checkNetwork, grants, serveCommand, serving, TAKEN } from './network.ts'
 import { APP, caddyService, serviceState, sh, startService, stopService, uninstallService } from './service.ts'
 
 const DEV = process.env.HOMESPUN_DEV === '1'
@@ -59,7 +59,7 @@ async function status() {
 
 const showStatus = (s: Awaited<ReturnType<typeof status>>): string =>
   table([
-    ['App', `${s.config.name}${s.config.domain === null ? '' : `, https://${s.config.domain}`}`],
+    ['App', `${s.config.name}${s.config.domain === null ? '' : `, ${origin()}`}`],
     ['Service', `${s.service}${s.live === null ? '' : s.healthy ? ', healthy' : ', NOT ANSWERING'}`],
     ['Live version', s.live === null ? 'nothing deployed yet' : `${short(s.live.sha)} ${s.live.subject}`],
     ['Checkout', `${s.checkout.sha === null ? 'not a Git repository' : short(s.checkout.sha)}${s.checkout.uncommitted ? ', uncommitted changes' : ''}${s.checkout.undeployedCommits ? `, ${s.checkout.undeployedCommits} commits not deployed` : ''}`],
@@ -73,7 +73,7 @@ const SETTINGS = Object.keys(Config.shape) as (keyof Config)[]
 
 function changeConfig(key: string, value: string): Config {
   if (!SETTINGS.includes(key as keyof Config)) throw new CliError(`Settings are: ${SETTINGS.join(', ')}`)
-  const next = Config.parse({ ...readConfig(), [key]: value === 'none' ? null : key === 'port' ? Number(value) : value })
+  const next = Config.parse({ ...readConfig(), [key]: value === 'none' ? null : key === 'port' || key === 'httpsPort' ? Number(value) : value })
   writeConfig(next)
   return next
 }
@@ -163,11 +163,12 @@ export const opsCommands = [
     usage: '[--dns cloudflare]',
     about: 'The Caddy settings, DNS record and Tailscale rules for the private domain',
     options: { dns: { type: 'string' } },
-    run: ({ options }) => {
+    run: async ({ options }) => {
       const { domain } = config()
       const file = caddyfile(options.dns ?? 'cloudflare')
-      const data = { caddyfile: file, dns: [`${domain} A <tailscale ip -4>`, `*.${domain} A <tailscale ip -4>`], serve: SERVE, grants: JSON.parse(GRANTS) as unknown }
-      return { data, text: `# Caddyfile\n${file}\n# DNS records, not proxied\n${data.dns.join('\n')}\n\n# On this computer (never \`tailscale funnel\`)\n${SERVE}\n\n# Tailscale policy, beside the rules already there\n${GRANTS}` }
+      const step = await serving().then((s) => (s.taken ? { serve: null, problem: TAKEN() } : { serve: serveCommand(), problem: null }), (error: Error) => ({ serve: null, problem: error.message }))
+      const data = { caddyfile: file, dns: [`${domain} A <tailscale ip -4>`, `*.${domain} A <tailscale ip -4>`], ...step, grants: grants() }
+      return { data, text: `# Caddyfile\n${file}\n# DNS records, not proxied\n${data.dns.join('\n')}\n\n# On this computer (never \`tailscale funnel\`)\n${data.serve ?? `NOT YET: ${data.problem}`}\n\n# Tailscale policy, beside the rules already there\n${JSON.stringify(data.grants, null, 2)}` }
     },
   }),
   command({
@@ -179,13 +180,14 @@ export const opsCommands = [
       if (DEV) throw new CliError('The network is for the live app, so it has no --dev.')
       if (options.caddy === undefined || !existsSync(options.caddy)) throw new CliError('Give --caddy, the path of a Caddy built with your DNS provider.')
       if (!existsSync(path.join(HOME, 'dns-token'))) throw new CliError(`Put the DNS token in ${path.join(HOME, 'dns-token')} first, readable by you alone.`)
+      if ((await serving()).taken) throw new CliError(TAKEN())
       const service = caddyService(path.resolve(options.caddy))
       await writeFile(path.join(HOME, 'Caddyfile'), caddyfile(options.dns ?? 'cloudflare'))
       const { code, stderr } = await sh(service.program[0]!, ['validate', '--config', path.join(HOME, 'Caddyfile'), '--adapter', 'caddyfile'])
       if (code !== 0) throw new CliError(stderr.trim().slice(-2000))
       await stopService(service)
       await startService(service)
-      return { data: { state: await serviceState(service), port: CADDY_PORT, log: service.log }, text: `Caddy is on 127.0.0.1:${CADDY_PORT}. Log: ${service.log}\nNext: ${SERVE}` }
+      return { data: { state: await serviceState(service), port: caddyPort(), log: service.log }, text: `Caddy is on 127.0.0.1:${caddyPort()}. Log: ${service.log}\nNext: ${serveCommand()}` }
     },
   }),
   command({
@@ -194,7 +196,7 @@ export const opsCommands = [
     run: async () => {
       if (DEV) throw new CliError('The network is for the live app, so it has no --dev.')
       await uninstallService(caddyService('caddy'))
-      return { data: { state: 'not-installed' }, text: 'Stopped.' }
+      return { data: { state: 'not-installed' }, text: `Stopped. To take back the port too: tailscale serve --tcp=${config().httpsPort} off   (never \`reset\`, which ends everything this computer serves)` }
     },
   }),
   command({
@@ -264,12 +266,10 @@ export const opsCommands = [
     name: 'previews',
     about: 'Preview pages and their addresses',
     run: () => {
-      const { domain, port } = config()
-      const at = (name: string) => (domain === null ? `http://${name}.localhost:${port}` : `https://${name}.${domain}`)
       const names = readdirSync(path.join(ROOT, 'src/previews')).filter((f) => f.endsWith('.tsx')).map((f) => f.slice(0, -4))
       const data = [...names, 'components'].map((name) => {
         const file = name === 'components' ? 'src/gallery.tsx' : `src/previews/${name}.tsx`
-        return { name, file, live: at(name), dev: `http://${name}.localhost:5470` }
+        return { name, file, live: origin(name), dev: `http://${name}.localhost:5470` }
       })
       return { data, text: table(data.map((p) => [p.name, p.live, p.dev, p.file])) }
     },
