@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+// Chooses the data and the code that may touch it, then runs the command.
+//   --dev            this checkout's own .dev data
+//   otherwise        the live data, through the live release's own code, so a half-finished checkout can't change it
+
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const [major] = process.versions.node.split('.').map(Number)
+if (major < 24) {
+  console.error(`Node 24 or newer is needed; this is ${process.version}.`)
+  process.exit(1)
+}
+
+const root = realpathSync(path.join(path.dirname(realpathSync(fileURLToPath(import.meta.url))), '..'))
+const args = process.argv.slice(2)
+const dev = args.indexOf('--dev')
+if (dev !== -1) {
+  args.splice(dev, 1)
+  process.env.HOMESPUN_HOME = path.join(root, '.dev')
+  process.env.HOMESPUN_DEV = '1'
+}
+const { instance } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).homespun
+process.env.HOMESPUN_HOME = path.resolve(process.env.HOMESPUN_HOME || path.join(homedir(), '.homespun', instance))
+process.env.HOMESPUN_INSTANCE = instance
+process.env.HOMESPUN_ROOT = root
+
+// These work on the checkout, or must work when the live release does not.
+const HERE = new Set(['init', 'deploy', 'rollback', 'service', 'status', 'config', 'network', 'previews', 'help', '--help', '-h', undefined])
+const current = path.join(process.env.HOMESPUN_HOME, 'current')
+if (dev === -1 && !HERE.has(args[0]) && existsSync(current) && realpathSync(current) !== root) {
+  const live = spawnSync(process.execPath, [path.join(realpathSync(current), 'bin/homespun'), ...args], { stdio: 'inherit' })
+  process.exit(live.status ?? 1)
+}
+
+const { main } = await import('../src/cli/main.ts')
+await main(args)

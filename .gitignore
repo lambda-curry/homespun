@@ -1,0 +1,10 @@
+node_modules
+dist
+.dev
+.tanstack
+.DS_Store
+.env*
+*.log
+*.db
+*.db-*
+/shots
