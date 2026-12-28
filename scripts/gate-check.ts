@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { request } from 'node:http'
+import { createServer as createHttp, request } from 'node:http'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -110,6 +110,12 @@ try {
   app.child.kill('SIGKILL')
   await pause(300)
   await expect('the person, while the app is down', 502, owner)
+  // A version from before the gate redirects a question it doesn't know, and would serve any page that got through.
+  const older = createHttp((asked, response) => response.writeHead(asked.url === '/~gate' ? 307 : 200, { location: '/' }).end()).listen(port, '127.0.0.1')
+  await pause(200)
+  await expect('the person, on a version without a gate', 307, owner)
+  await expect('stranger, on a version without a gate', 307, { from: PEOPLE.stranger })
+  older.close()
   if (failed > 0) console.log(`\nCaddy:\n${proxy.errors()}\nApp:\n${app.errors()}`)
 } finally {
   for (const child of children) child.kill('SIGKILL')
