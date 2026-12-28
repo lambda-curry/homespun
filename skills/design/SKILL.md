@@ -30,7 +30,7 @@ In development it is at `http://meal-plan.localhost:5470`. The owner sees it at 
 
 - **Colours are roles** in `src/styles/app.css`: `background`, `primary`, `muted-foreground` and so on, for light and dark together. Change the role, not the page. No raw colours in components.
 - **Type:** `font-heading` and `font-sans` are set there too. To add a font, install its `@fontsource-variable/…` package and import it in `app.css`, so the app never calls a font server.
-- **The mark** is in `src/components/mark.tsx` and `public/icons/icon.svg`. Change both, then `npm run icons`. The offline page and `theme-color` in `src/lib/theme.ts`, `src/routes/__root.tsx` and the manifest route repeat the background colour.
+- **The logo** is `brand/logo.png`. To give the app its own, replace that file and run `npm run icons`, which makes every icon in `public/icons/` from it; `<Mark />` shows it on a page. It has to be square and opaque, drawn dark on light, with the drawing inside a middle circle of 80% because phones cut the corners off. A phone that already has the app keeps the old icon until the app is added again. The offline page and `theme-color` in `src/lib/theme.ts`, `src/routes/__root.tsx` and the manifest route repeat the background colour.
 - `Page`, `EmptyState` and `Shell` give an ordinary page its frame. Leave them when the page deserves better.
 - `src/nav.ts` is the menu: a sidebar on a computer, tabs under the thumb on a phone, five at most.
 

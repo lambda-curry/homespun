@@ -1,7 +1,8 @@
 // Keeps the app's built files for speed and one offline page. Pages and data are private: they are never stored here.
 
 const CACHE = 'static-v1'
-const KEPT = ['/offline.html', '/icons/icon-192.png']
+const LOGO = '/icons/icon-192.png'
+const KEPT = ['/offline.html', LOGO]
 const MOST = 80
 
 self.addEventListener('install', (event) => {
@@ -31,6 +32,19 @@ async function asset(request) {
   return response
 }
 
+/** The logo is shown at once from the store, also on the offline page, and refreshed for the next time. */
+async function logo(request) {
+  const cache = await caches.open(CACHE)
+  const fresh = fetch(request).then(async (response) => {
+    if (response.ok) await cache.put(request, response.clone())
+    return response
+  })
+  const kept = await cache.match(request)
+  if (kept === undefined) return fresh
+  fresh.catch(() => {})
+  return kept
+}
+
 async function page(request) {
   try {
     return await fetch(request, { signal: AbortSignal.timeout(8000) })
@@ -44,6 +58,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   if (request.method !== 'GET' || url.origin !== self.location.origin) return
   if (url.pathname.startsWith('/assets/')) event.respondWith(asset(request))
+  else if (url.pathname === LOGO) event.respondWith(logo(request))
   else if (request.mode === 'navigate') event.respondWith(page(request))
 })
 
@@ -56,7 +71,7 @@ self.addEventListener('push', (event) => {
     // A browser wants something shown for every message, even one that can't be read.
   }
   const { title = 'Something new', body = '', navigate = '/', tag } = notice ?? {}
-  event.waitUntil(self.registration.showNotification(title, { body, tag, icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', data: { navigate } }))
+  event.waitUntil(self.registration.showNotification(title, { body, tag, icon: LOGO, badge: '/icons/badge-96.png', data: { navigate } }))
 })
 
 self.addEventListener('notificationclick', (event) => {

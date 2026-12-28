@@ -12,7 +12,7 @@ export function Shell({ name, children }: { name: string; children: ReactNode })
       </a>
       <aside className="sticky top-0 hidden h-dvh flex-col gap-6 border-r px-3 py-6 md:flex">
         <Link to="/" className="flex items-center gap-2.5 rounded-lg px-3 font-heading text-lg font-semibold">
-          <Mark className="size-6 shrink-0 text-primary" />
+          <Mark className="size-8 shrink-0" />
           <span className="truncate">{name}</span>
         </Link>
         <nav aria-label="Main" className="flex flex-col gap-1">

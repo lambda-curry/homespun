@@ -34,7 +34,7 @@ export default function Gallery() {
     <main className="mx-auto max-w-4xl px-4 pt-[max(2.5rem,env(safe-area-inset-top))] pb-20 sm:px-8">
       <header className="mb-10 flex flex-wrap items-center justify-between gap-6">
         <div className="flex items-center gap-3">
-          <Mark className="size-8 text-primary" />
+          <Mark className="size-12" />
           <h1 className="text-3xl font-semibold tracking-tight">Components</h1>
         </div>
         <div className="w-full sm:w-80">

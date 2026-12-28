@@ -50,7 +50,15 @@ const checks: [string, () => Promise<unknown>][] = [
       const asset = /\/assets\/[^"]+\.css/.exec(body)![0]
       assert.match((await fetch(at + asset)).headers.get('cache-control')!, /immutable/)
       assert.equal(((await (await fetch(`${at}/manifest.webmanifest`)).json()) as { name: string }).name, 'Smoke')
-      for (const file of ['/sw.js', '/offline.html', '/icons/icon-512.png']) assert.equal((await fetch(at + file)).status, 200, file)
+      for (const file of ['/sw.js', '/offline.html']) assert.equal((await fetch(at + file)).status, 200, file)
+      const { icons } = (await (await fetch(`${at}/manifest.webmanifest`)).json()) as { icons: { src: string; sizes: string }[] }
+      const linked = [...body.matchAll(/<link rel="(?:icon|apple-touch-icon)"[^>]*href="([^"]+)"/g)].map(([, src]) => src!)
+      assert.equal(linked.length, 3)
+      for (const src of [...linked, '/icons/badge-96.png']) assert.ok((await sharp(await (await fetch(at + src)).arrayBuffer()).metadata()).width, src)
+      for (const { src, sizes } of icons) {
+        const { width, height } = await sharp(await (await fetch(at + src)).arrayBuffer()).metadata()
+        assert.equal(`${width}x${height}`, sizes, src)
+      }
     },
   ],
   [

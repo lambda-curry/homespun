@@ -1,3 +1,5 @@
+<img src="public/icons/icon-192.png" width="96" alt="The Homespun logo: a sleeping cat, curled into a ball" />
+
 # Homespun
 
 A starting point for software made for one person.
