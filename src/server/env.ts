@@ -55,6 +55,15 @@ export const Config = z.object({
     .max(65_535)
     .refine((n) => n === 443 || (n >= 1024 && n !== 8443 && n !== 10_000), '443, or one from 1024 up; not 8443 or 10000, which Tailscale Funnel can make public')
     .default(443),
+  /**
+   * The Tailscale accounts that may open the app, checked at every request by src/server/gate.ts. Null leaves it to
+   * Tailscale alone: whoever its rules let through.
+   */
+  allow: z
+    .array(z.string().trim().toLowerCase().regex(/^[^\s@,]+@[^\s@,]+$/, 'Tailscale account names, such as someone@example.com or name@github'))
+    .min(1)
+    .nullable()
+    .default(null),
   /** Schedules without a timezone of their own use this one. */
   timezone: z
     .string()
@@ -69,19 +78,22 @@ export const Config = z.object({
 })
 export type Config = z.infer<typeof Config>
 
-export function readConfig(): Config {
-  let raw: unknown = {}
+function rawConfig(): object {
   try {
-    raw = JSON.parse(readFileSync(PATHS.config, 'utf8'))
+    return JSON.parse(readFileSync(PATHS.config, 'utf8')) as object
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Can't read ${PATHS.config}: ${(error as Error).message}`)
+    return {}
   }
-  return Config.parse(raw)
 }
 
+export const readConfig = (): Config => Config.parse(rawConfig())
+
+/** Keeps settings this version doesn't know, such as one a newer version made to keep people out. */
 export function writeConfig(next: Config): void {
+  const all = { ...rawConfig(), ...Config.parse(next) }
   mkdirSync(HOME, { recursive: true, mode: 0o700 })
-  writeFileSync(`${PATHS.config}.tmp`, `${JSON.stringify(Config.parse(next), null, 2)}\n`, { mode: 0o600 })
+  writeFileSync(`${PATHS.config}.tmp`, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 })
   renameSync(`${PATHS.config}.tmp`, PATHS.config)
 }
 

@@ -61,7 +61,7 @@ Ports 8443 and 10000 are refused, because Funnel could make them public; any oth
 
 Never run `tailscale serve` on a port that is in use, which replaces what is there, or `tailscale serve reset`, which ends everything. To undo only this app: `bin/homespun network stop`, then `tailscale serve --tcp=9443 off`.
 
-Then:
+Decide [who may open it](#who-may-open-it) before the next step. Then:
 
 ```sh
 bin/homespun config domain home.example.com && bin/homespun service restart
@@ -79,7 +79,24 @@ A new name can take minutes to appear. Some home routers drop public names that 
 
 ### Who may open it
 
-There is no login: anyone Tailscale lets through can use the whole app. By default that is every device in the tailnet. If other people or shared machines are in it, limit it in the Tailscale policy file:
+There is no login: anyone Tailscale lets through can use the whole app. By default that is every device in the tailnet. If other people or shared machines are in it, limit it, before the app is served.
+
+**With the app's own list.** Nothing else in the tailnet changes:
+
+```sh
+bin/homespun config allow owner@example.com,name@github
+```
+
+At every request Caddy asks the app, and the app asks Tailscale whose device is calling. Only a person on the list gets in; a tagged device, an unknown one, or no answer from Tailscale is refused. `network start` and `network` then print a `tailscale serve` line with `--proxy-protocol=2`, which this needs.
+
+- **Never guess an account name.** With the person's device on, find its address in `tailscale status` and run `bin/homespun network who 100.x.y.z`. Anyone turned away is named in `logs/app.log`.
+- `npm run build && npm run gate-check -- /path/to/caddy` tries the gate, and the ways round it, without touching anything live. Afterwards, also open the real address from a device that is not on the list, and see it refused.
+- It guards the way in through Tailscale. Someone who can run programs on this computer is past it.
+- After going back to a version from before this list existed, nobody gets in until you deploy again.
+
+`network start` never writes over a Caddyfile that someone made or changed, since that may be what keeps the app private. `--keep` runs it as it is.
+
+**Or in the Tailscale policy file,** which also hides the app from everyone else:
 
 ```json
 {

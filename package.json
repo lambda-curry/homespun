@@ -23,6 +23,7 @@
     "check": "tsc --noEmit",
     "test": "node --test --test-timeout=30000 'tests/*.test.ts'",
     "smoke": "node scripts/smoke.ts",
+    "gate-check": "node scripts/gate-check.ts",
     "db:generate": "drizzle-kit generate",
     "icons": "node scripts/icons.ts",
     "homespun": "node bin/homespun"

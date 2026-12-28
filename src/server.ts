@@ -3,9 +3,12 @@
 import handler from '@tanstack/react-start/server-entry'
 import { closeDb, db } from './server/db/index.ts'
 import { config } from './server/env.ts'
+import { gate, GATE_PATH } from './server/gate.ts'
 import { startScheduler } from './server/tasks/scheduler.ts'
 
-export default { fetch: (request: Request): Promise<Response> | Response => handler.fetch(request) }
+export default {
+  fetch: (request: Request): Promise<Response> | Response => (new URL(request.url).pathname === GATE_PATH ? gate(request) : handler.fetch(request)),
+}
 
 export const port = (): number => config().port
 

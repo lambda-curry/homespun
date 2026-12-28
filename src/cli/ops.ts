@@ -1,22 +1,22 @@
 // Commands that look after the app itself.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { createBackup, listBackups, restoreBackup, verifyBackup } from '#/server/backup.ts'
 import { Config, config, HOME, origin, PATHS, readConfig, ROOT, writeConfig } from '#/server/env.ts'
+import { mayEnter } from '#/server/gate.ts'
 import { release } from '#/server/status.ts'
 import { CliError, command, size, table } from './command.ts'
 import { askHealth, deploy, deployHistory, rollback, withLock } from './deploy.ts'
-import { caddyfile, caddyPort, checkNetwork, grants, serveCommand, serving, TAKEN } from './network.ts'
+import { caddyfile, caddyPort, checkNetwork, grants, placeCaddyfile, serveCommand, serving, TAKEN } from './network.ts'
 import { APP, caddyService, serviceState, sh, startService, stopService, uninstallService } from './service.ts'
 
 const DEV = process.env.HOMESPUN_DEV === '1'
 const say = (line: string) => void process.stderr.write(`${line}…\n`)
 const short = (sha: string) => sha.slice(0, 7)
 
-const configText = (c: Config) => table(Object.entries(c).map(([k, v]) => [k, v]))
+const configText = (c: Config) => table(Object.entries(c).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : v]))
 
 /** Counted straight from the file: `status` may run from a checkout, whose code must not open live data. */
 function recentTrouble(): number {
@@ -73,7 +73,8 @@ const SETTINGS = Object.keys(Config.shape) as (keyof Config)[]
 
 function changeConfig(key: string, value: string): Config {
   if (!SETTINGS.includes(key as keyof Config)) throw new CliError(`Settings are: ${SETTINGS.join(', ')}`)
-  const next = Config.parse({ ...readConfig(), [key]: value === 'none' ? null : key === 'port' || key === 'httpsPort' ? Number(value) : value })
+  const given = value === 'none' ? null : key === 'port' || key === 'httpsPort' ? Number(value) : key === 'allow' ? value.split(',') : value
+  const next = Config.parse({ ...readConfig(), [key]: given })
   writeConfig(next)
   return next
 }
@@ -108,7 +109,7 @@ export const opsCommands = [
     run: ({ args: [key, value] }) => {
       if (key !== undefined && value !== undefined) {
         const data = changeConfig(key, value)
-        return { data, text: `${configText(data)}\n\nRestart to use it: homespun service restart` }
+        return { data, text: `${configText(data)}\n\n${key === 'allow' ? 'Changes to the list count from the next request. When it is first made or taken away, run homespun network again: Caddy and Tailscale need other settings.' : 'Restart to use it: homespun service restart'}` }
       }
       const data = config()
       if (key !== undefined && !SETTINGS.includes(key as keyof Config)) throw new CliError(`Settings are: ${SETTINGS.join(', ')}`)
@@ -173,18 +174,16 @@ export const opsCommands = [
   }),
   command({
     name: 'network start',
-    usage: '--caddy /path/to/caddy [--dns cloudflare]',
+    usage: '--caddy /path/to/caddy [--dns cloudflare] [--keep | --everyone]',
     about: 'Keep Caddy running with those settings, as its own service',
-    options: { caddy: { type: 'string' }, dns: { type: 'string' } },
+    options: { caddy: { type: 'string' }, dns: { type: 'string' }, keep: { type: 'boolean' }, everyone: { type: 'boolean' } },
     run: async ({ options }) => {
       if (DEV) throw new CliError('The network is for the live app, so it has no --dev.')
       if (options.caddy === undefined || !existsSync(options.caddy)) throw new CliError('Give --caddy, the path of a Caddy built with your DNS provider.')
       if (!existsSync(path.join(HOME, 'dns-token'))) throw new CliError(`Put the DNS token in ${path.join(HOME, 'dns-token')} first, readable by you alone.`)
       if ((await serving()).taken) throw new CliError(TAKEN())
       const service = caddyService(path.resolve(options.caddy))
-      await writeFile(path.join(HOME, 'Caddyfile'), caddyfile(options.dns ?? 'cloudflare'))
-      const { code, stderr } = await sh(service.program[0]!, ['validate', '--config', path.join(HOME, 'Caddyfile'), '--adapter', 'caddyfile'])
-      if (code !== 0) throw new CliError(stderr.trim().slice(-2000))
+      await placeCaddyfile(service.program[0]!, options.dns ?? 'cloudflare', options)
       await stopService(service)
       await startService(service)
       return { data: { state: await serviceState(service), port: caddyPort(), log: service.log }, text: `Caddy is on 127.0.0.1:${caddyPort()}. Log: ${service.log}\nNext: ${serveCommand()}` }
@@ -197,6 +196,17 @@ export const opsCommands = [
       if (DEV) throw new CliError('The network is for the live app, so it has no --dev.')
       await uninstallService(caddyService('caddy'))
       return { data: { state: 'not-installed' }, text: `Stopped. To take back the port too: tailscale serve --tcp=${config().httpsPort} off   (never \`reset\`, which ends everything this computer serves)` }
+    },
+  }),
+  command({
+    name: 'network who',
+    usage: '<tailscale address>',
+    about: 'Whose device an address is, and whether the `allow` setting lets it in',
+    min: 1,
+    run: async ({ args }) => {
+      const data = await mayEnter(args[0]!)
+      const open = config().allow === null ? ' (`allow` is not set, so nobody is checked yet)' : ''
+      return { data, text: `${data.login ?? 'Nobody'}: ${data.allowed ? 'let in' : `refused, ${data.reason}`}${open}` }
     },
   }),
   command({
