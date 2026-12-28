@@ -76,10 +76,10 @@ schedule({ id: `reminder:${note.id}`, task: 'notify', at: '2027-03-01T09:00', in
 
 What to count on:
 
-- **Never twice at once.** If a run is still going when the next is due, the next is skipped and noted.
+- **Never twice at once.** If a run is still going when the next is due, the next is skipped and noted. That holds for a run that is out of time but won't stop.
 - **Never at an odd hour.** A run more than 15 minutes late, because the computer was off, is skipped and noted. Set `graceMs` if late is better than never.
 - **No retries unless you ask.** `retries: 2` tries again after 1 and 2 minutes. Only for a task that is safe to repeat, since it may have half finished.
-- **A time limit** of 10 minutes; change it with `timeoutMs`. Pass `signal` to `fetch` and check it in loops: when time is up the run is closed, but your code only stops if it listens.
+- **A time limit** of 10 minutes; change it with `timeoutMs`. Pass `signal` to `fetch` and child processes, and check it in loops. A task that ignores it can't be forced to stop, and **holds its schedule shut** until it ends or the app restarts; `status` counts it as a problem.
 - The last 100 runs of each schedule are kept.
 - Development runs nothing by itself: `bin/homespun --dev tasks run weekly-plan`.
 

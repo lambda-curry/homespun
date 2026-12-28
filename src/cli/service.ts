@@ -1,7 +1,7 @@
 // Keeps the app running: launchd on a Mac, systemd on Linux.
 
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, platform, userInfo } from 'node:os'
 import path from 'node:path'
@@ -51,6 +51,17 @@ async function nodePath(): Promise<string> {
   return process.execPath
 }
 
+const quote = (s: string) => `"${s.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%')}"`
+
+/**
+ * A service is named after the app, not its data folder. Work on another folder, such as a restore tried out beside the
+ * live app, must not stop the live one or point it at that folder.
+ */
+function isOthers(service: Service): boolean {
+  const file = unitFile(service)
+  return existsSync(file) && !readFileSync(file, 'utf8').includes(MAC ? `<string>${xml(HOME)}</string>` : quote(`HOMESPUN_HOME=${HOME}`))
+}
+
 export async function unitText({ name, program, log }: Service): Promise<string> {
   const node = await nodePath()
   const command = program.map((part, i) => (i === 0 && part === 'node' ? node : part))
@@ -76,7 +87,6 @@ export async function unitText({ name, program, log }: Service): Promise<string>
 </plist>
 `
   }
-  const quote = (s: string) => `"${s.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%')}"`
   return `[Unit]
 Description=${name}
 StartLimitIntervalSec=0
@@ -97,15 +107,17 @@ WantedBy=default.target
 `
 }
 
+/** Also true for a program that keeps failing and is between restarts, since it will be back. */
 const loaded = async ({ name }: Service): Promise<boolean> =>
-  (await (MAC ? sh('launchctl', ['print', `${DOMAIN}/${name}`]) : sh('systemctl', ['--user', 'is-active', name]))).code === 0
+  MAC ? (await sh('launchctl', ['print', `${DOMAIN}/${name}`])).code === 0 : /^(?:active|activating|reloading|deactivating)$/.test((await sh('systemctl', ['--user', 'is-active', name])).stdout.trim())
 export const serviceState = async (service: Service): Promise<'running' | 'stopped' | 'not-installed'> =>
-  (await loaded(service)) ? 'running' : existsSync(unitFile(service)) ? 'stopped' : 'not-installed'
+  isOthers(service) ? 'not-installed' : (await loaded(service)) ? 'running' : existsSync(unitFile(service)) ? 'stopped' : 'not-installed'
 
 /** Writes the unit and starts it, now and whenever the computer does. */
 export async function startService(service: Service): Promise<void> {
   const { name, log } = service
   const file = unitFile(service)
+  if (isOthers(service)) throw new CliError(`The service ${name} belongs to another data folder; see ${file}.`)
   await mkdir(path.dirname(log), { recursive: true })
   if (await stat(log).then((s) => s.size > 10_000_000, () => false)) await rename(log, `${log}.old`)
   await mkdir(path.dirname(file), { recursive: true })
@@ -123,6 +135,7 @@ export async function startService(service: Service): Promise<void> {
 /** Returns once the program has really gone, because what follows may replace its database. */
 export async function stopService(service: Service): Promise<void> {
   const { name } = service
+  if (isOthers(service)) return
   if (!MAC) {
     // `stop` waits, and also ends a unit that is between restarts.
     if (existsSync(unitFile(service))) await must('systemctl', ['--user', 'stop', name])
@@ -138,6 +151,7 @@ export async function stopService(service: Service): Promise<void> {
 }
 
 export async function uninstallService(service: Service): Promise<void> {
+  if (isOthers(service)) return
   await stopService(service)
   if (!MAC) await sh('systemctl', ['--user', 'disable', service.name])
   await rm(unitFile(service), { force: true })

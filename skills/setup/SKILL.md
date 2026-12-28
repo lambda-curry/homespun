@@ -88,4 +88,4 @@ Make a first backup and get a copy off this computer, see the operations skill. 
 
 ## Moving to another computer
 
-Do stage 2 up to and including `init` there, with the same instance name. Copy a backup over, `bin/homespun restore <file> --yes`, `deploy`, then point DNS at the new address. Stop the old one first with `bin/homespun service uninstall`, or both will send reminders.
+Stop the old one first with `bin/homespun service uninstall`, or both will send reminders, and take a backup there. On the new computer clone the app's repository, `npm ci`, and **skip `init`**: `bin/homespun restore <file> --yes` brings the settings along, but only where there are none yet. Check them with `bin/homespun config`, then `deploy`. Do stage 3 again for the new address; the DNS token and Caddy are not in the backup.

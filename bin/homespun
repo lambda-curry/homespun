@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url'
 
 const [major] = process.versions.node.split('.').map(Number)
 const fail = (message) => {
-  console.error(message)
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ ok: false, error: message }))
+  else console.error(message)
   process.exit(1)
 }
 const root = realpathSync(path.join(path.dirname(realpathSync(fileURLToPath(import.meta.url))), '..'))
@@ -33,6 +34,12 @@ process.env.HOMESPUN_ROOT = root
 // These work on the checkout, or must work when the live release does not.
 const HERE = new Set(['init', 'deploy', 'rollback', 'service', 'status', 'config', 'network', 'previews', 'help', '--help', '-h', undefined])
 const current = path.join(process.env.HOMESPUN_HOME, 'current')
+// Before the first deploy, and when the live release is lost, a backup can still be read and put back. Restoring sets the
+// data aside as it is; anything else would open it with this checkout's code and could change its shape.
+const RECOVERY = args[0] === 'restore' || (args[0] === 'backup' && ['list', 'verify'].includes(args[1])) || args.includes('--help') || args.includes('-h')
+if (dev === -1 && !HERE.has(args[0]) && !existsSync(current) && !RECOVERY) {
+  fail(`There is no live version to do this with. Run \`homespun deploy\` first, or add --dev to use this checkout's own data.`)
+}
 if (dev === -1 && !HERE.has(args[0]) && existsSync(current) && realpathSync(current) !== root) {
   const live = spawnSync(process.execPath, [path.join(realpathSync(current), 'bin/homespun'), ...args], { stdio: 'inherit' })
   process.exit(live.status ?? 1)
@@ -40,3 +47,5 @@ if (dev === -1 && !HERE.has(args[0]) && existsSync(current) && realpathSync(curr
 
 const { main } = await import('../src/cli/main.ts')
 await main(args)
+// A task that would not stop ends here, with the command that ran it.
+process.exit()

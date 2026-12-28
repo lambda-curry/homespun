@@ -46,7 +46,7 @@ A backup file holds everything private, including the keys for notifications.
 
 ## Restore
 
-Ask the owner, then `bin/homespun restore <file> --yes`. It checks the file, stops the app, swaps the data, and starts it again. What was there is moved to `backups/before-restore-…`; restoring that folder undoes it.
+Ask the owner, then `bin/homespun restore <file> --yes`. It checks the file, stops the app, swaps the data, and starts it again. What was there is moved to `backups/before-restore-…`; restoring that folder undoes it. It works on a damaged database too, which is then kept in that folder.
 
 ## When something is wrong
 
@@ -57,6 +57,8 @@ Ask the owner, then `bin/homespun restore <file> --yes`. It checks the file, sto
 | Certificate errors | `~/.homespun/<instance>/logs/caddy.log`; most often the DNS token |
 | A reminder didn't come | `tasks history <id>` says ran, failed or skipped, and why; `push list` shows enrolled devices |
 | Notifications stopped on one device | Settings in the app, off and on again. iPhones drop them if the app is taken off the home screen |
+| `There is no live version` but there was | `deploy`, or `rollback --to <commit>`. The data is untouched; `restore` and `backup list` work without a live version |
+| `backup` says a picture is missing or damaged | No new backup is made until it is put right. It names the file: `tar -xf <older backup> -C ~/.homespun/<instance>/media originals/<file>` puts it back. If no backup has it, ask the owner, then `media remove <id>` (the file's name without its ending) |
 | Videos have no poster | Is `ffmpeg` installed? `service restart` after installing it |
 | `Something else is already using port` | `lsof -i :4170`; choose another with `config port`, and update Caddy with `network start` |
 

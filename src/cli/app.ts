@@ -95,7 +95,11 @@ export const appCommands = [
     options: { input: { type: 'string' } },
     min: 1,
     run: async ({ args, options }) => {
-      const run = await tasks.runNow(args[0]!, json(options.input, 'input'))
+      let run = await tasks.runNow(args[0]!, json(options.input, 'input'))
+      if (run.status === 'running') {
+        tasks.stopRuns('Stopped with the command that ran it.')
+        run = tasks.history({ id: run.scheduleId, limit: 1 })[0]!
+      }
       if (run.status !== 'ok') throw new CliError(`${run.status}: ${run.output ?? ''}`, run)
       return { data: run, text: run.output ?? 'Done.' }
     },

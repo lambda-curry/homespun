@@ -54,6 +54,8 @@ export const schedules = sqliteTable(
     nextRunAt: integer('next_run_at', { mode: 'timestamp_ms' }),
     /** Above zero while `nextRunAt` is a retry. */
     attempt: integer().notNull().default(0),
+    /** New each time the schedule is replaced, so that a run started by the old one can't touch the new one. */
+    revision: text().notNull(),
     createdAt,
   },
   (t) => [index('schedules_due').on(t.enabled, t.nextRunAt)],
@@ -64,6 +66,8 @@ export const taskRuns = sqliteTable(
   {
     id: integer().primaryKey({ autoIncrement: true }),
     scheduleId: text('schedule_id').notNull(),
+    /** The schedule's revision when it started this; null for a run by hand. */
+    revision: text(),
     task: text().notNull(),
     trigger: text({ enum: ['schedule', 'manual'] }).notNull(),
     status: text({ enum: ['running', 'ok', 'failed', 'interrupted', 'skipped-overlap', 'skipped-stale'] }).notNull(),
@@ -71,7 +75,7 @@ export const taskRuns = sqliteTable(
     scheduledFor: integer('scheduled_for', { mode: 'timestamp_ms' }),
     startedAt: integer('started_at', { mode: 'timestamp_ms' }).notNull(),
     finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
-    /** Past this, a run nobody finished is taken to be dead. */
+    /** Moved forward while the run goes on. Past this, nobody is running it any more. */
     deadline: integer({ mode: 'timestamp_ms' }).notNull(),
     pid: integer(),
     output: text(),

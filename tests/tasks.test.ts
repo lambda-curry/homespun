@@ -1,6 +1,7 @@
 import { home } from './home.ts'
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
+import { setTimeout as pause } from 'node:timers/promises'
 import { z } from 'zod'
 import { db } from '../src/server/db/index.ts'
 import { schedules, taskRuns } from '../src/server/db/schema.ts'
@@ -20,8 +21,11 @@ const broken = defineTask({
     throw new Error('no luck')
   },
 })
-const stuck = defineTask({ name: 'stuck', description: '', timeoutMs: 30, run: () => new Promise<void>(() => {}) })
-useTasks([quick, slow, broken, stuck])
+const polite = defineTask({ name: 'polite', description: '', timeoutMs: 30, run: ({ signal }) => new Promise<void>((_, fail) => signal.addEventListener('abort', () => fail(signal.reason))) })
+const deaf = defineTask({ ...slow, name: 'deaf', timeoutMs: 30 })
+const lateFailure = defineTask({ name: 'late-failure', description: '', run: () => new Promise<void>((_, fail) => (release = () => fail(new Error('no luck')))) })
+const all = [quick, slow, broken, polite, deaf, lateFailure]
+useTasks(all)
 
 const T0 = new Date('2027-03-01T12:00:00Z')
 const after = (minutes: number) => new Date(T0.getTime() + minutes * 60_000)
@@ -96,11 +100,39 @@ test('failures are only tried again when asked, and then no more than asked', as
   assert.equal(getSchedule('again')!.nextRunAt, null)
 })
 
-test('a task that never ends is given up on, and lets the next run go', async () => {
-  schedule({ id: 'stuck-one', task: 'stuck', cron: '* * * * *' }, T0)
+test('out of time, a task that listens has failed; one that does not holds its schedule until it ends', async () => {
+  schedule({ id: 'polite-one', task: 'polite', cron: '* * * * *' }, T0)
   await Promise.all(tick(after(1)))
-  assert.deepEqual(statuses('stuck-one'), ['failed'])
-  assert.equal(tick(after(2)).length, 1)
+  assert.deepEqual(statuses('polite-one'), ['failed'])
+
+  schedule({ id: 'deaf-one', task: 'deaf', cron: '* * * * *' }, T0)
+  const [said] = await Promise.all(tick(after(1)))
+  assert.deepEqual([said!.status, /still going/.test(said!.output!)], ['running', true])
+  assert.equal((await Promise.all(tick(after(2))))[0]!.scheduleId, 'polite-one')
+  assert.deepEqual(statuses('deaf-one'), ['skipped-overlap', 'running'])
+  release()
+  await pause(5)
+  assert.deepEqual(statuses('deaf-one').at(-1), 'failed')
+})
+
+test('a long run keeps its schedule shut however many are skipped meanwhile', async () => {
+  schedule({ id: 'busy', task: 'slow', cron: '* * * * *' }, T0)
+  const [first] = tick(after(1))
+  for (let i = 2; i < 108; i++) assert.equal(tick(after(i)).length, 0)
+  release()
+  await first
+  assert.ok(statuses('busy').length <= 101)
+  assert.equal(tick(after(110)).length, 1)
+  release()
+})
+
+test('a failure does not touch the schedule that replaced its own', async () => {
+  schedule({ id: 'swap', task: 'late-failure', at: after(1), retries: 2 }, T0)
+  const [old] = tick(after(1))
+  const next = schedule({ id: 'swap', task: 'quick', cron: '0 8 * * *', retries: 2 }, T0).nextRunAt
+  release()
+  assert.equal((await old)!.status, 'failed')
+  assert.deepEqual([getSchedule('swap')!.nextRunAt, getSchedule('swap')!.attempt], [next, 0])
 })
 
 test('a run whose process died does not hold its schedule shut', async () => {
@@ -111,7 +143,7 @@ test('a run whose process died does not hold its schedule shut', async () => {
 })
 
 test('a paused schedule stays quiet through a restart, and starts again from now', () => {
-  useTasks([{ ...quick, schedule: { cron: '0 8 * * *', timezone: 'UTC' } }, slow, broken, stuck])
+  useTasks([{ ...quick, schedule: { cron: '0 8 * * *', timezone: 'UTC' } }, ...all.slice(1)])
   syncCodeSchedules(T0)
   setEnabled('quick', false)
   syncCodeSchedules(after(60 * 48))
@@ -119,7 +151,7 @@ test('a paused schedule stays quiet through a restart, and starts again from now
   assert.equal(tick(after(60 * 72)).length, 0)
   assert.equal(setEnabled('quick', true, after(60 * 72)).nextRunAt!.toISOString(), '2027-03-05T08:00:00.000Z')
   assert.throws(() => schedule({ id: 'quick', task: 'quick', cron: '* * * * *' }, T0), /built-in/)
-  useTasks([quick, slow, broken, stuck])
+  useTasks(all)
   syncCodeSchedules(T0)
   assert.equal(getSchedule('quick'), undefined)
 })

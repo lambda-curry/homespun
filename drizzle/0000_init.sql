@@ -35,6 +35,7 @@ CREATE TABLE `schedules` (
 	`grace_ms` integer NOT NULL,
 	`next_run_at` integer,
 	`attempt` integer DEFAULT 0 NOT NULL,
+	`revision` text NOT NULL,
 	`created_at` integer NOT NULL
 );
 --> statement-breakpoint
@@ -47,6 +48,7 @@ CREATE TABLE `settings` (
 CREATE TABLE `task_runs` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`schedule_id` text NOT NULL,
+	`revision` text,
 	`task` text NOT NULL,
 	`trigger` text NOT NULL,
 	`status` text NOT NULL,

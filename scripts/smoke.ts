@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { get, type IncomingHttpHeaders } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -21,6 +21,8 @@ const port = await new Promise<number>((resolve) => {
   })
 })
 writeFileSync(path.join(home, 'config.json'), JSON.stringify({ name: 'Smoke', domain: 'home.example.com', port, timezone: 'UTC' }))
+// As if this build had been deployed, so the CLI will work on its data.
+symlinkSync(root, path.join(home, 'current'))
 const env = { ...process.env, HOMESPUN_HOME: home }
 const app = spawn(process.execPath, [path.join(root, 'server.mjs')], { env, stdio: ['ignore', 'inherit', 'inherit'] })
 

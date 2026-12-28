@@ -1,14 +1,16 @@
 import { home } from './home.ts'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createECDH, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import sharp from 'sharp'
 import { createBackup, listBackups, restoreBackup, verifyBackup } from '../src/server/backup.ts'
-import { db } from '../src/server/db/index.ts'
+import { closeDb, db } from '../src/server/db/index.ts'
+import { config, PATHS } from '../src/server/env.ts'
 import { addMedia, listMedia, mediaResponse, originalPath, parseRange, removeMedia } from '../src/server/media.ts'
 import { deepLink, isPushService, listDevices, notify, pushPublicKey, saveDevice } from '../src/server/push.ts'
 import { indexForSearch, removeFromSearch, search } from '../src/server/search.ts'
@@ -102,6 +104,57 @@ test('a damaged backup is refused and changes nothing', async () => {
   await assert.rejects(verifyBackup(cut))
   await assert.rejects(restoreBackup(cut))
   assert.equal(listMedia().length, before)
+})
+
+test('a picture cut short is noticed, in a backup file and in a folder', async () => {
+  const item = await addMedia('short.jpg', Readable.from([await picture()]))
+  const whole = await readFile(originalPath(item))
+  await createBackup(path.join(home, 'before-cut.tar'))
+  await truncate(originalPath(item), 0)
+  await assert.rejects(createBackup(path.join(home, 'cut-picture.tar')), /missing or damaged, such as "short.jpg"/)
+  assert.equal(existsSync(path.join(home, 'cut-picture.tar')), false)
+  const { replaced } = await restoreBackup(path.join(home, 'before-cut.tar'))
+  assert.deepEqual(await readFile(originalPath(item)), whole)
+  await assert.rejects(verifyBackup(replaced), /missing or damaged/)
+})
+
+test('a good backup comes back over a damaged database, which is kept', async () => {
+  const { file, media } = await createBackup(path.join(home, 'rescue.tar'))
+  for (const damage of [Buffer.from('this is not a database at all'), Buffer.alloc(0)]) {
+    closeDb()
+    await writeFile(PATHS.db, damage)
+    await writeFile(`${PATHS.db}-wal`, 'the log beside it')
+    const { before, replaced } = await restoreBackup(file)
+    assert.equal(before, 'damaged')
+    assert.deepEqual(await readFile(path.join(replaced, 'app.db')), damage)
+    assert.equal(await readFile(path.join(replaced, 'app.db-wal'), 'utf8'), 'the log beside it')
+    assert.equal(listMedia().length, media)
+  }
+})
+
+test('a new computer takes the data and the settings from a backup', async () => {
+  const { file, media } = await createBackup(path.join(home, 'move.tar'))
+  const settings = config()
+  closeDb()
+  for (const gone of [PATHS.config, PATHS.db, path.dirname(PATHS.originals)]) await rm(gone, { recursive: true, force: true })
+  const { before, tookSettings } = await restoreBackup(file)
+  assert.deepEqual([before, tookSettings, listMedia().length], ['none', true, media])
+  assert.deepEqual(JSON.parse(await readFile(PATHS.config, 'utf8')), settings)
+  assert.equal((await restoreBackup(file)).tookSettings, false)
+})
+
+test('the command line never opens live data with code that is not live', async () => {
+  const other = path.join(home, 'elsewhere')
+  await mkdir(other)
+  await symlink('/nowhere/at/all', path.join(other, 'current'))
+  const cli = (...args: string[]) => spawnSync(process.execPath, [path.join(import.meta.dirname, '../bin/homespun'), ...args], { encoding: 'utf8', env: { ...process.env, HOMESPUN_HOME: other } })
+  const refused = cli('tasks', 'list')
+  assert.deepEqual([refused.status, /no live version/.test(refused.stderr)], [1, true])
+  assert.equal(cli('backup').status, 1)
+  assert.equal(existsSync(path.join(other, 'app.db')), false)
+  const { file } = await createBackup(path.join(home, 'for-cli.tar'))
+  assert.equal(cli('backup', 'verify', file).status, 0)
+  assert.match(cli('--dev', 'network', 'stop').stderr, /no --dev/)
 })
 
 test('notifications go only to push services, and links only into the app', async (t) => {

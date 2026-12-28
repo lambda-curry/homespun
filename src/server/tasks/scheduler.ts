@@ -1,9 +1,11 @@
 // Scheduled work, kept in SQLite. The server looks for due schedules every few seconds, so a schedule made by the app
 // or the CLI is picked up without a word between them.
 
+import { randomUUID } from 'node:crypto'
 import { uptime } from 'node:os'
+import { setTimeout as pause } from 'node:timers/promises'
 import { Cron } from 'croner'
-import { and, asc, desc, eq, inArray, isNull, lt, lte, notInArray } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, lt, lte, ne, notInArray } from 'drizzle-orm'
 import { TASKS } from '#/tasks/index.ts'
 import { db } from '../db/index.ts'
 import { schedules, taskRuns } from '../db/schema.ts'
@@ -17,6 +19,10 @@ const TICK_MS = 5_000
 const GRACE_MS = 15 * 60_000
 const TIMEOUT_MS = 10 * 60_000
 const RETRY_MS = 60_000
+/** How long a run may go without a sign of life before another process takes it for dead. */
+const LEASE_MS = 2 * 60_000
+/** What a task that listens to its signal gets to end by itself. */
+const WIND_DOWN_MS = 1_000
 const KEEP_RUNS = 100
 const KEEP_DONE_MS = 30 * 86_400_000
 const MAX_OUTPUT = 8_000
@@ -78,6 +84,7 @@ export function schedule(given: NewSchedule, now = new Date()): Schedule {
     graceMs: given.graceMs ?? task.graceMs ?? GRACE_MS,
     nextRunAt,
     attempt: 0,
+    revision: randomUUID(),
   }
   return db().insert(schedules).values({ id: given.id, ...values }).onConflictDoUpdate({ target: schedules.id, set: values }).returning().get()
 }
@@ -128,7 +135,7 @@ export function syncCodeSchedules(now = new Date()): void {
         input: null,
         retries: task.retries ?? 0,
         graceMs: task.graceMs ?? GRACE_MS,
-        ...(unchanged ? {} : { nextRunAt: nextRun(cron, timezone, now), attempt: 0 }),
+        ...(unchanged ? { revision: same.revision } : { nextRunAt: nextRun(cron, timezone, now), attempt: 0, revision: randomUUID() }),
       }
       tx.insert(schedules).values({ id: task.name, ...values }).onConflictDoUpdate({ target: schedules.id, set: values }).run()
     }
@@ -139,8 +146,8 @@ export function syncCodeSchedules(now = new Date()): void {
 const active = new Map<number, AbortController>()
 
 function isAlive(run: TaskRun, now: Date): boolean {
-  if (run.deadline < now || run.pid === null) return false
   if (run.pid === process.pid) return active.has(run.id)
+  if (run.deadline < now || run.pid === null) return false
   if (run.startedAt.getTime() < Date.now() - uptime() * 1000) return false
   try {
     process.kill(run.pid, 0)
@@ -162,8 +169,8 @@ function finish(run: TaskRun, status: 'ok' | 'failed' | 'interrupted', output: s
       if (status !== 'ok' && run.trigger === 'schedule') {
         const row = tx.select().from(schedules).where(eq(schedules.id, run.scheduleId)).get()
         const again = new Date(now.getTime() + RETRY_MS * 2 ** run.attempt)
-        // The next regular run is soon enough if it comes first. A schedule changed meanwhile is left alone.
-        const wanted = row !== undefined && row.enabled && row.attempt === 0 && run.attempt < row.retries && (row.cron === null ? row.nextRunAt === null : true)
+        // A schedule replaced meanwhile is left alone. The next regular run is soon enough if it comes first.
+        const wanted = row !== undefined && row.enabled && row.revision === run.revision && run.attempt < row.retries
         if (wanted && (row.nextRunAt === null || again < row.nextRunAt)) {
           tx.update(schedules).set({ nextRunAt: again, attempt: run.attempt + 1 }).where(eq(schedules.id, row.id)).run()
         }
@@ -177,7 +184,8 @@ function finish(run: TaskRun, status: 'ok' | 'failed' | 'interrupted', output: s
 type Tx = Pick<ReturnType<typeof db>, 'select' | 'delete'>
 function prune(scheduleId: string, tx: Tx): void {
   const oldest = tx.select({ id: taskRuns.id }).from(taskRuns).where(eq(taskRuns.scheduleId, scheduleId)).orderBy(desc(taskRuns.id)).limit(1).offset(KEEP_RUNS).get()
-  if (oldest !== undefined) tx.delete(taskRuns).where(and(eq(taskRuns.scheduleId, scheduleId), lte(taskRuns.id, oldest.id))).run()
+  // Never one that is still going: its row is what keeps a second from starting.
+  if (oldest !== undefined) tx.delete(taskRuns).where(and(eq(taskRuns.scheduleId, scheduleId), lte(taskRuns.id, oldest.id), ne(taskRuns.status, 'running'))).run()
 }
 
 /** Closes runs whose process died, so they don't hold their schedule shut. */
@@ -192,29 +200,44 @@ const isOverlap = (error: unknown): boolean => {
   return code === 'SQLITE_CONSTRAINT_UNIQUE'
 }
 
-const startRow = (task: Task, now: Date) => ({ task: task.name, status: 'running' as const, startedAt: now, deadline: new Date(now.getTime() + (task.timeoutMs ?? TIMEOUT_MS) + 60_000), pid: process.pid })
+const startRow = (task: Task, now: Date) => ({ task: task.name, status: 'running' as const, startedAt: now, deadline: new Date(now.getTime() + LEASE_MS), pid: process.pid })
 
+/**
+ * Runs a task and resolves with its record. Out of time, a task is told to stop through its signal. JavaScript can't
+ * force it, so one that doesn't listen stays `running`, with a note, and holds its schedule shut until it really ends.
+ */
 async function execute(task: Task, run: TaskRun, input: unknown): Promise<TaskRun> {
   const controller = new AbortController()
+  const { signal } = controller
   active.set(run.id, controller)
   const lines: string[] = []
   const timeoutMs = task.timeoutMs ?? TIMEOUT_MS
-  let timer: NodeJS.Timeout | undefined
-  try {
-    // Running out of time and stopping the app both end the run here, whether or not the task listens to its signal.
-    const cut = new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason)))
-    timer = setTimeout(() => controller.abort(new Error(`Took longer than ${Math.round(timeoutMs / 1000)} seconds.`)), timeoutMs)
-    const work = (async () => task.run({ input: checkInput(task, input), signal: controller.signal, log: (line) => void lines.push(line) }))()
-    await Promise.race([work, cut])
-    finish(run, 'ok', lines.join('\n'), new Date())
-  } catch (error) {
+  const own = and(eq(taskRuns.id, run.id), eq(taskRuns.status, 'running'))
+  const limit = setTimeout(() => controller.abort(new Error(`Took longer than ${Math.round(timeoutMs / 1000)} seconds.`)), timeoutMs)
+  const lease = setInterval(() => db().update(taskRuns).set({ deadline: new Date(Date.now() + LEASE_MS) }).where(own).run(), LEASE_MS / 4).unref()
+
+  const end = (error?: unknown) => {
+    clearTimeout(limit)
+    clearInterval(lease)
+    // Gone already if the app is stopping.
+    if (!active.delete(run.id)) return
+    if (error === undefined) return finish(run, 'ok', lines.join('\n'), new Date())
     const message = error instanceof Error ? error.message : String(error)
     console.error(`task ${run.scheduleId}: ${message}`)
     finish(run, 'failed', [...lines, message].join('\n'), new Date())
-  } finally {
-    clearTimeout(timer)
-    active.delete(run.id)
   }
+  const work = (async () => task.run({ input: checkInput(task, input), signal, log: (line) => void lines.push(line) }))().then(
+    () => end(signal.aborted ? signal.reason : undefined),
+    (error: unknown) => end(signal.aborted ? signal.reason : (error ?? 'It failed without saying why.')),
+  )
+  const cut = new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve())).then(async () => {
+    clearTimeout(limit)
+    if (active.has(run.id)) await Promise.race([work, pause(WIND_DOWN_MS)])
+    if (!active.has(run.id)) return clearInterval(lease)
+    const note = `${(signal.reason as Error).message} It was told to stop but is still going, so it won't be started again until it ends or the app restarts.`
+    db().update(taskRuns).set({ output: [...lines, note].join('\n').slice(-MAX_OUTPUT) }).where(own).run()
+  })
+  await Promise.race([work, cut])
   return db().select().from(taskRuns).where(eq(taskRuns.id, run.id)).get() ?? run
 }
 
@@ -232,7 +255,7 @@ export function tick(now = new Date()): Promise<TaskRun>[] {
         const next = row.cron === null ? null : nextRun(row.cron, row.timezone, now)
         tx.update(schedules).set({ nextRunAt: next, attempt: 0 }).where(eq(schedules.id, row.id)).run()
 
-        const common = { scheduleId: row.id, trigger: 'schedule' as const, scheduledFor: row.nextRunAt, attempt: row.attempt }
+        const common = { scheduleId: row.id, revision: row.revision, trigger: 'schedule' as const, scheduledFor: row.nextRunAt, attempt: row.attempt }
         const note = (status: 'skipped-stale' | 'skipped-overlap' | 'failed', output: string) => {
           tx.insert(taskRuns).values({ ...common, task: row.task, status, output, startedAt: now, finishedAt: now, deadline: now }).run()
           prune(row.id, tx)
@@ -299,10 +322,16 @@ export function startScheduler(): () => void {
   return () => {
     clearInterval(timer)
     clearInterval(daily)
-    for (const [id, controller] of active) {
-      controller.abort(new Error('The app is stopping.'))
-      const run = db().select().from(taskRuns).where(eq(taskRuns.id, id)).get()
-      if (run !== undefined) finish(run, 'interrupted', 'The app stopped before this finished.', new Date())
-    }
+    stopRuns('The app stopped before this finished.')
+  }
+}
+
+/** Closes the runs of this process, which must end right after: that is what stops a task that doesn't listen. */
+export function stopRuns(why: string): void {
+  for (const [id, controller] of [...active]) {
+    active.delete(id)
+    controller.abort(new Error(why))
+    const run = db().select().from(taskRuns).where(eq(taskRuns.id, id)).get()
+    if (run !== undefined) finish(run, 'interrupted', [run.output, why].filter(Boolean).join('\n'), new Date())
   }
 }

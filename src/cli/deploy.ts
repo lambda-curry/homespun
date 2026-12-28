@@ -136,17 +136,29 @@ const freePort = (): Promise<number> =>
     })
   })
 
+/** A copy that is there at all is whole. */
 async function copyDb(to: string): Promise<void> {
-  const client = new Database(PATHS.db, { readonly: true, fileMustExist: true })
+  const partial = `${to}.partial`
   try {
-    await client.backup(to)
+    const client = new Database(PATHS.db, { readonly: true, fileMustExist: true })
+    try {
+      await client.backup(partial)
+    } finally {
+      client.close()
+    }
+    const copy = new Database(partial)
+    try {
+      // One plain file, which can be read later without leaving others beside it.
+      copy.pragma('journal_mode = DELETE')
+      const verdict = copy.pragma('quick_check', { simple: true })
+      if (verdict !== 'ok') throw new CliError(`The database is damaged: ${String(verdict)}. Restore a backup first.`)
+    } finally {
+      copy.close()
+    }
+    await rename(partial, to)
   } finally {
-    client.close()
+    await rm(partial, { force: true })
   }
-  // One plain file, which can be read later without leaving others beside it.
-  const copy = new Database(to)
-  copy.pragma('journal_mode = DELETE')
-  copy.close()
 }
 
 /** Starts the new version beside the live one, on a copy of the data, so migrations are tried before they count. */
@@ -177,11 +189,17 @@ async function pointAt(dir: string): Promise<void> {
   await rename(next, PATHS.current)
 }
 
-/** Only while the app is stopped. */
-async function replaceDb(from: string): Promise<void> {
-  for (const end of ['-wal', '-shm']) await rm(`${PATHS.db}${end}`, { force: true })
-  await copyFile(from, `${PATHS.db}.next`)
-  await rename(`${PATHS.db}.next`, PATHS.db)
+/** Only while the app is stopped. The new file is complete before the old one is touched; `touching` is called between. */
+async function replaceDb(from: string, touching: () => void = () => {}): Promise<void> {
+  const next = `${PATHS.db}.next`
+  try {
+    await copyFile(from, next)
+    touching()
+    for (const end of ['-wal', '-shm']) await rm(`${PATHS.db}${end}`, { force: true })
+    await rename(next, PATHS.db)
+  } finally {
+    await rm(next, { force: true })
+  }
 }
 
 /** Stop, snapshot, switch, start, check. If the check fails, everything goes back to how it was. */
@@ -194,13 +212,15 @@ async function switchTo(dir: string, target: Release, kind: DeployRecord['kind']
   say('Switching')
   await stopService(APP)
   let snapshot: string | null = null
+  let replacedData = false
   const logStart = existsSync(APP.log) ? readFileSync(APP.log).length : 0
   try {
     if (existsSync(PATHS.db)) {
       await mkdir(PATHS.backups, { recursive: true, mode: 0o700 })
-      snapshot = path.join(PATHS.backups, `before-${target.sha.slice(0, 7)}-${Date.now()}.db`)
-      await copyDb(snapshot)
-      if (dataFrom !== null) await replaceDb(dataFrom)
+      const file = path.join(PATHS.backups, `before-${target.sha.slice(0, 7)}-${Date.now()}.db`)
+      await copyDb(file)
+      snapshot = file
+      if (dataFrom !== null) await replaceDb(dataFrom, () => (replacedData = true))
     }
     await pointAt(dir)
     await startService(APP)
@@ -210,7 +230,7 @@ async function switchTo(dir: string, target: Release, kind: DeployRecord['kind']
     say('Going back')
     await stopService(APP)
     // Nobody could use the version that failed, so its changes to the data go with it.
-    if (snapshot !== null && (dataFrom !== null || migrationCount(PATHS.db) !== migrationCount(snapshot))) await replaceDb(snapshot)
+    if (snapshot !== null && (replacedData || migrationCount(PATHS.db) !== migrationCount(snapshot))) await replaceDb(snapshot)
     let outcome = 'There was no earlier version to go back to, so the app is stopped.'
     if (before === null) {
       await rm(PATHS.current, { force: true })

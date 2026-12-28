@@ -35,6 +35,16 @@ async function current(): Promise<PushSubscription | null> {
   return (await worker?.pushManager.getSubscription()) ?? null
 }
 
+/** The worker, once it can receive messages. It says why if it can't be, where `ready` alone would wait for ever. */
+async function readyWorker(): Promise<ServiceWorkerRegistration> {
+  await registerWorker()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('This device did not finish setting up the app. Reload the page and try again.')), 10_000)
+  })
+  return Promise.race([navigator.serviceWorker.ready, late]).finally(() => clearTimeout(timer))
+}
+
 /** Browsers renew subscriptions by themselves now and then. Telling the server again on each visit keeps it right. */
 export async function refreshSubscription(): Promise<void> {
   if (!('Notification' in globalThis) || Notification.permission !== 'granted') return
@@ -59,13 +69,15 @@ export function usePush() {
     void look().then(setState)
   }, [look])
 
-  const change = async (work: () => Promise<void>) => {
+  /** `failed` is what is true after a failure, if looking at the browser alone could not tell. */
+  const change = async (work: () => Promise<void>, failed?: PushState) => {
     setProblem(null)
     setState('checking')
     try {
       await work()
     } catch (error) {
       setProblem(error instanceof Error ? error.message : 'That did not work. Try again.')
+      if (failed !== undefined) return setState(failed)
     }
     setState(await look())
   }
@@ -75,15 +87,21 @@ export function usePush() {
       // Asked first: a browser only allows this straight after a tap.
       if ((await Notification.requestPermission()) !== 'granted') return
       const { publicKey } = await pushSetup()
-      const worker = await navigator.serviceWorker.ready
+      const worker = await readyWorker()
       const options = { userVisibleOnly: true, applicationServerKey: publicKey }
       // A subscription made with other keys, from before a restore onto a fresh app, has to go first.
       const subscription = await worker.pushManager.subscribe(options).catch(async () => {
         await (await worker.pushManager.getSubscription())?.unsubscribe()
         return worker.pushManager.subscribe(options)
       })
-      await save(subscription)
-    })
+      try {
+        await save(subscription)
+      } catch (error) {
+        // The browser said yes but the app doesn't know this device, so nothing would arrive.
+        await subscription.unsubscribe().catch(() => false)
+        throw error
+      }
+    }, 'off')
 
   const disable = () =>
     change(async () => {

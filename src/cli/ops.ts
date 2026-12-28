@@ -23,7 +23,7 @@ function recentTrouble(): number {
   try {
     const client = new Database(PATHS.db, { readonly: true, fileMustExist: true })
     try {
-      return client.prepare("select count(*) from task_runs where status in ('failed', 'interrupted') and started_at > ?").pluck().get(Date.now() - 7 * 86_400_000) as number
+      return client.prepare("select count(*) from task_runs where (status in ('failed', 'interrupted') or (status = 'running' and output is not null)) and started_at > ?").pluck().get(Date.now() - 7 * 86_400_000) as number
     } finally {
       client.close()
     }
@@ -192,6 +192,7 @@ export const opsCommands = [
     name: 'network stop',
     about: 'Stop and remove the Caddy service',
     run: async () => {
+      if (DEV) throw new CliError('The network is for the live app, so it has no --dev.')
       await uninstallService(caddyService('caddy'))
       return { data: { state: 'not-installed' }, text: 'Stopped.' }
     },
@@ -244,7 +245,7 @@ export const opsCommands = [
     run: async ({ args, options }) => {
       const info = await verifyBackup(args[0]!)
       if (!options.yes) throw new CliError(`This replaces everything in the app with ${info.app} as it was on ${info.createdAt.slice(0, 16)}. Ask the owner, then add --yes.`)
-      const { replaced } = await withLock(async () => {
+      const restored = await withLock(async () => {
         const running = !DEV && (await serviceState(APP)) === 'running'
         if (running) await stopService(APP)
         try {
@@ -253,7 +254,9 @@ export const opsCommands = [
           if (running) await startService(APP)
         }
       })
-      return { data: { info, replaced }, text: `Restored. What was there before is in ${replaced}; restoring that folder undoes this.` }
+      const { replaced, before, tookSettings } = restored
+      const set = { sound: `What was there before is in ${replaced}; restoring that folder undoes this.`, damaged: `The database that was there is damaged. It is kept in ${replaced}.`, none: 'There was no data here before.' }
+      return { data: restored, text: `Restored. ${set[before]}${tookSettings ? ' The settings came from the backup too; see homespun config.' : ''}` }
     },
   }),
 
