@@ -241,7 +241,7 @@ async function switchTo(dir: string, target: Release, kind: DeployRecord['kind']
       await startService(APP)
       outcome = old !== null && (await waitHealthy(port, old.sha)) ? 'The version before it is running again, with its data as it was.' : 'The version before it did not start either. See homespun service logs.'
     }
-    throw new CliError(`${error instanceof Error ? error.message : String(error)} ${outcome}${log === '' ? '' : `\n\n${log}`}`)
+    throw new CliError(`${(error instanceof Error ? error.message : String(error)).replace(/([^.])$/, '$1.')} ${outcome}${log === '' ? '' : `\n\n${log}`}`)
   }
 
   const record: DeployRecord = { sha: target.sha, subject: target.subject, at: new Date().toISOString(), kind, snapshot }

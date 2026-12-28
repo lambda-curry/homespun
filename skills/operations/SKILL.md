@@ -38,7 +38,7 @@ The bad commit is still in Git: revert or fix it before the next deploy. If the 
 | [Litestream](https://litestream.io) | Losing even an hour matters | Copies the database as it changes. Pictures need restic or rclone as well. |
 | A cloud drive folder | It is all they have | The file isn't encrypted, so the provider could read it. Encrypt it first. |
 
-For a routine, write a small task in `src/tasks/` that calls `createBackup` and then runs the copy; have it notify the owner when it fails. Once, on another folder or computer, restore a backup to prove it works.
+For a routine, write a small task in `src/tasks/` that calls `createBackup` and then runs the copy; have it notify the owner when it fails. Once, prove that a backup works by restoring it into a folder of its own, which leaves the live app alone: `HOMESPUN_HOME=~/try-restore bin/homespun restore <file> --yes`.
 
 If the owner would rather not keep a computer on, the app is plain Node with one data folder: a small rented server on the same tailnet runs it unchanged. Serverless hosts don't fit, because it needs its own disk and a process that stays up.
 
