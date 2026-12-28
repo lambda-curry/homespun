@@ -10,12 +10,14 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const [major] = process.versions.node.split('.').map(Number)
-if (major < 24) {
-  console.error(`Node 24 or newer is needed; this is ${process.version}.`)
+const fail = (message) => {
+  console.error(message)
   process.exit(1)
 }
-
 const root = realpathSync(path.join(path.dirname(realpathSync(fileURLToPath(import.meta.url))), '..'))
+if (major < 24) fail(`Node 24 or newer is needed; this is ${process.version}.`)
+if (!existsSync(path.join(root, 'node_modules'))) fail(`Run \`npm ci\` in ${root} first.`)
+
 const args = process.argv.slice(2)
 const dev = args.indexOf('--dev')
 if (dev !== -1) {
