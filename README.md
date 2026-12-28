@@ -10,7 +10,13 @@ It is meant to be set up and looked after by an agent, with you deciding what it
 
 ## Start
 
-Open this folder with your coding agent and say:
+On the computer that will stay on, get a copy and open the folder with your coding agent:
+
+```sh
+git clone https://github.com/lambda-curry/homespun.git
+```
+
+Then say:
 
 > Set this up for me. Read AGENTS.md first.
 
@@ -39,3 +45,7 @@ One Node process, SQLite with Drizzle, TanStack Start, Tailwind and shadcn, with
 npm ci
 npm run dev        # http://localhost:5470
 ```
+
+## License
+
+[MIT](LICENSE), copyright 2026 Lambda Curry. Parts that come from others keep their own notices, in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

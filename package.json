@@ -2,6 +2,7 @@
   "name": "homespun",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "A starter for personal software: one small app, on your own always-on computer, built with an agent.",
   "type": "module",
   "homespun": {

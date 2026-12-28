@@ -11,10 +11,10 @@ Ask first: what to call the app, which computer stays on, which domain to use (a
 
 ## 1. A private copy
 
-The owner's app is its own private repository, not a branch of the starter.
+The owner's app is its own private repository, not a branch or a GitHub fork of the starter: a fork of a public repository is public. If you are already in a fresh clone, skip the first line.
 
 ```sh
-git clone <starter> my-app && cd my-app
+git clone https://github.com/lambda-curry/homespun.git my-app && cd my-app
 git remote rename origin starter
 gh repo create <owner>/<name> --private --source=. --remote=origin --push
 gh repo view <owner>/<name> --json visibility     # must say PRIVATE
